@@ -1,0 +1,443 @@
+# CAPM %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+Libraries
+
+```{r}
+library(quantmod)
+library(zoo)
+library(tseries)
+library(PerformanceAnalytics)
+```
+
+Stock Data and Dates
+
+```{r}
+tickers <- c("MAERSK-A.CO","MAERSK-B.CO","AMBU-B.CO","BAVA.CO",
+             "CARL-B.CO","COLO-B.CO","DANSKE.CO","DEMANT.CO","DSV.CO",
+             "FLS.CO","GMAB.CO","GN.CO","JYSK.CO",
+             "NKT.CO","NOVO-B.CO","NSIS-B.CO",
+             "ROCK-B.CO","RBREW.CO","TRYG.CO","VWS.CO")
+
+start_date <- "2009-01-01"
+end_date   <- "2023-12-31"
+
+start_date_2 <- "2024-01-01"
+end_date_2   <- "2026-03-01"
+```
+
+Determine Monthly Return Matrix
+
+```{r}
+asset_list <- list()
+
+for (t in tickers) {
+  x <- getSymbols(t, src = "yahoo", auto.assign = FALSE)
+  x <- x[paste0(start_date, "/", end_date)]
+  asset_list[[t]] <- monthlyReturn(Ad(x))
+}
+
+R <- do.call(merge, asset_list)
+R <- na.omit(R)
+```
+
+Add Market to Monthly Return Matrix
+
+```{r}
+mkt <- getSymbols("^OMXC25", src = "yahoo", auto.assign = FALSE)
+mkt <- mkt[paste0(start_date, "/", end_date)]
+
+Rm <- monthlyReturn(Ad(mkt))
+
+data <- merge(R, Rm)
+colnames(data)[ncol(data)] <- "Market"
+data <- na.omit(data)
+```
+
+Calculate Variance, Beta, Covariance Matrix and Actual Expected Return
+
+```{r}
+var_assets <- apply(data, 2, var)
+
+cov_matrix <- cov(data)
+cov_market <- cov_matrix["Market", ]
+
+beta_assets <- cov_matrix["Market", ] / var_assets["Market"]
+
+mean_return_assets <- colMeans(data)
+
+results <- data.frame(
+  variance = var_assets,
+  cov_with_market = cov_market,
+  beta = beta_assets,
+  mean_return = mean_return_assets
+)
+
+results
+```
+
+Calculate CAPM Expected Return
+
+```{r}
+r_f = 0.02/12
+
+CAPM_expected_return_list <- list()
+
+n = 1
+while (n <= 20) {
+  CAPM_expected_return <- beta_assets[n] * (mean_return_assets["Market"] - r_f) + r_f
+  CAPM_expected_return_list[[n]] <- CAPM_expected_return
+  n <- n + 1
+}
+
+CAPM_expected_return_list
+```
+
+# MARKOWITZ %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+Markowitz Variables
+
+```{r}
+mu <- unlist(CAPM_expected_return_list)
+
+mu_r_f <- c(r_f,mu)
+
+Sigma <- cov(R)
+
+
+e <- rep(1, 20)
+
+sigma_invers <- solve(Sigma)
+
+x_min <- c(1, rep(0, 20))
+```
+
+
+Markowitz Optimization Problem + Efficient Frontier
+
+```{r}
+tao <- 1
+
+y_0_stjerne <- r_f * as.numeric(t(e) %*% (sigma_invers %*% e)) -
+               as.numeric(t(e) %*% (sigma_invers %*% mu))
+
+y_stjerne <- sigma_invers %*% (mu - r_f * e)
+
+y_fed_stjerne <- c(y_0_stjerne, y_stjerne)
+
+x_tao_stjerne <- x_min + tao/2 * y_fed_stjerne
+
+x_tao_stjerne
+
+expected_markowitz_return <-  as.numeric(t(x_tao_stjerne) %*% mu_r_f)
+
+variance_markowitz_return <-  as.numeric(t(x_tao_stjerne[-1]) %*% (Sigma %*% x_tao_stjerne[-1]))
+
+variance_markowitz_return
+expected_markowitz_return
+
+#Tangent Portfolio
+A <- as.numeric(t(e) %*% (sigma_invers %*% mu))
+C <- as.numeric(t(e) %*% (sigma_invers %*% e))
+
+tao_tangency = 2/(A - r_f * C)
+
+tangency_portfolio <- x_min + tao_tangency/2 * y_fed_stjerne
+
+tangency_portfolio
+
+expected_tangency_return <-  as.numeric(t(tangency_portfolio) %*% mu_r_f)
+
+variance_tangency_return <-  as.numeric(t(tangency_portfolio[-1]) %*% (Sigma %*% tangency_portfolio[-1]))
+
+expected_tangency_return
+
+variance_tangency_return
+```
+
+Check Markowitz Dimensions and Constraint
+
+```{r}
+length(x_min)
+
+length(y_stjerne)
+
+length(y_fed_stjerne)
+
+length(x_tao_stjerne)
+
+sum(x_tao_stjerne)
+```
+
+Test Portfolio
+
+Get prices
+```{r}
+asset_list_2 <- list()
+
+for (t in tickers) {
+  x <- getSymbols(t, src = "yahoo", auto.assign = FALSE)
+  x <- x[paste0(start_date_2, "/", end_date_2)]
+  asset_list_2[[t]] <- monthlyReturn(Ad(x))
+}
+
+R_after <- do.call(merge, asset_list_2)
+R_after <- na.omit(R_after)
+
+mkt <- getSymbols("^OMXC25", src = "yahoo", auto.assign = FALSE)
+mkt <- mkt[paste0(start_date_2, "/", end_date_2)]
+
+Rm <- monthlyReturn(Ad(mkt))
+```
+
+Calculate returns
+```{r}
+tangency_weights <- tangency_portfolio[-1]
+
+portfolio_returns <- as.numeric(R_after %*% tangency_weights)
+
+portfolio_returns
+
+cumulative_return <- cumprod(1 + portfolio_returns) - 1
+
+cumulative_return
+
+market_cumulative_return <- cumprod(1 + Rm) - 1
+```
+
+Plot
+```{r}
+t <- seq_along(cumulative_return)
+
+plot(t, cumulative_return,
+     type = "l",
+     col = "blue",
+     lwd = 2,
+     xlab = "Month",
+     ylab = "Cumulative Return",
+     main = "Portfolio vs Market")
+
+lines(t, market_cumulative_return, col = "red", lwd = 2)
+
+legend("topright",
+       legend = c("Portfolio", "OMXC25"),
+       col = c("blue", "red"),
+       lwd = 2,
+       bty = "n")
+```
+
+Efficient frontier
+
+```{r}
+taus <- seq(0, 2.3, length.out = 500)
+
+ret <- numeric(length(taus))
+vol <- numeric(length(taus))
+
+for (i in seq_along(taus)) {
+
+  x <- x_min + (taus[i] / 2) * y_fed_stjerne
+  w <- x[-1]
+
+  ret[i] <- sum(x * mu_r_f)
+  vol[i] <- as.numeric(t(w) %*% Sigma %*% w)
+}
+
+asset_sd <- diag(Sigma)
+asset_ret <- mu
+
+asset_sd
+
+plot(vol, ret,
+     type = "l",
+     col = "blue",
+     lwd = 2,
+     xlab = "Variance",
+     ylab = "Expected Return",
+     main = "Efficient Frontier")
+
+points(asset_sd, asset_ret,
+       pch = 19,
+       col = "black")
+
+points(0.002949652, 0.009640484,
+       pch = 19,
+       col = "red",
+       cex = 1.5)
+
+points(0.002025223, 0.007905750,
+       pch = 19,
+       col = "green",
+       cex = 1.5)
+
+```
+
+# NORMALITY %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+Alpha Calculation
+
+```{r}
+CAPM_returns <- r_f + beta_assets * (expected_return_assets["Market"] - r_f)
+
+stock_twoyear_mean <- colMeans(R_after)
+market_twoyear_mean <- colMeans(Rm)
+
+combined_twoyear_mean <- c(stock_twoyear_mean, market_twoyear_mean)
+names(combined_twoyear_mean)[length(combined_twoyear_mean)] <- "Market"
+
+alphas <- combined_twoyear_mean - CAPM_returns
+alphas
+mean(alphas)
+```
+
+Plot Security Market Line
+
+```{r}
+numeric_mhr <- as.numeric(combined_twoyear_mean)
+numeric_mhr
+
+CAPM_returns
+```
+
+```{r}
+color_cycle <- c("blue", "darkgreen", "orange", "purple", "maroon")
+
+# 1. Plot the actual realized returns
+plot(results$beta, numeric_mhr, 
+     pch = 19, col = color_cycle,
+     cex = 0.7,
+     xlab = "Beta", ylab = "Expected Monthly Return",
+     ylim = c(min(numeric_mhr, r_f), max(numeric_mhr)))
+
+my_pos <- c(2, 4, 4, 3, 4, 1, 1, 2, 2, 2, 
+            2, 1, 2, 3, 4, 4, 1, 4, 3, 1)
+
+text(results$beta[1:20], numeric_mhr[1:20], 
+     labels = tickers, 
+     pos = my_pos, 
+     cex = 0.5, 
+     col = color_cycle)
+
+text(1, -0.007, 
+     labels = "Market", 
+     pos = 3,
+     cex = 0.6, 
+     col = "blue")
+
+segments(x0 = results$beta, y0 = numeric_mhr, 
+         x1 = results$beta, y1 = CAPM_returns, 
+         col = "gray", lty = 2)
+
+# 2. Add the CAPM Predicted Returns (The SML)
+# This line represents the 'Predicted' return for every level of Beta
+abline(a = r_f, b = (expected_return_assets["Market"] - r_f), col = "red", lwd = 1.5)
+
+# 3. Optional: Plot the predicted returns as specific points to see the "Alpha" gap
+points(results$beta, CAPM_returns, pch = 19, col = "black", cex = 0.7)
+```
+
+QQ-plot
+
+```{r}
+for (i in 1:(ncol(R))) {
+  qqnorm(R[, i],
+         main = paste(colnames(R)[i]),
+         col = "blue")
+  qqline(R[, i], col = "red")
+}
+```
+
+Jarque-Bera Test
+
+```{r}
+library(tseries)
+
+apply(R, 2, jarque.bera.test)
+```
+
+```{r}
+jb_results <- apply(R, 2, function(x) {
+  x <- na.omit(x)
+  
+  jb <- jarque.bera.test(x)
+  
+  c(
+    statistic = jb$statistic,
+    p.value   = jb$p.value,
+    skewness  = skewness(x),
+    kurtosis  = kurtosis(x)
+  )
+})
+
+jb_results <- t(jb_results)
+jb_results
+```
+
+# LINEAR REGRESSION %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+```{r}
+# Alpha and Beta
+beta_vec <- beta_assets[names(alphas)]
+alpha_vec <- alphas
+
+valid_idx <- names(alpha_vec) != "Market"
+beta_vec <- beta_vec[valid_idx]
+alpha_vec <- alpha_vec[valid_idx]
+
+model <- lm(alpha_vec ~ beta_vec)
+
+summary(model)
+
+plot(beta_vec, alpha_vec,
+     xlab = "Beta",
+     ylab = "Alpha",
+     main = "Linear Regression: Alpha vs Beta")
+abline(model, col = "red")
+```
+
+```{r}
+# Alpha and Variance
+variance_vec <- var_assets[names(alphas)]
+alpha_vec <- alphas
+
+valid_idx <- names(alpha_vec) != "Market"
+variance_vec <- variance_vec[valid_idx]
+alpha_vec <- alpha_vec[valid_idx]
+
+model_var <- lm(alpha_vec ~ variance_vec)
+
+summary(model_var)
+
+plot(variance_vec, alpha_vec,
+     xlab = "Variance",
+     ylab = "Alpha",
+     main = "Linear Regression: Alpha vs Variance")
+abline(model_var, col = "blue")
+```
+
+```{r}
+# Alpha and Sharpe ratios
+sharpe_ratios <- c(
+  0.140, 0.135, 0.155, 0.073, 0.102,
+  0.155, 0.042, 0.137, 0.206, 0.048,
+  0.091, 0.077, 0.094, 0.122, 0.411,
+  0.107, 0.104, 0.111, 0.181, 0.150
+)
+
+alpha_vec <- alphas[names(alphas) != "Market"]
+
+length(alpha_vec)
+length(sharpe_ratios)
+
+model_sharpe <- lm(alpha_vec ~ sharpe_ratios)
+
+summary(model_sharpe)
+
+plot(
+  sharpe_ratios, alpha_vec,
+  xlab = "Sharpe Ratio",
+  ylab = "Alpha",
+  pch = 1,          # filled circles
+  col = "black"      # black points
+)
+abline(model_sharpe, col = "black")
+```
